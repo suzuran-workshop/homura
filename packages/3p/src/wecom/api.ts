@@ -79,6 +79,8 @@ interface RawWecomDept {
   name_en?: string
   /** 根部门的 parentid 为 0（不是缺省） */
   parentid?: number | string
+  /** department/get 实测返回 department_leader（userid 数组） */
+  department_leader?: string[]
 }
 
 function normalizeUser(u: RawWecomUser): PlatformUserDetail {
@@ -209,7 +211,12 @@ export class WecomClient {
     const id = Number(d.id)
     // 根部门 parentid=0，归一为 undefined（与钉钉契约一致：根无父）
     const parent = d.parentid !== undefined && Number(d.parentid) !== 0 ? Number(d.parentid) : undefined
-    return { deptId: id, name: d.name ?? d.name_en ?? `部门 ${id}`, parentDeptId: parent }
+    return {
+      deptId: id,
+      name: d.name ?? d.name_en ?? `部门 ${id}`,
+      parentDeptId: parent,
+      leaderUserIds: Array.isArray(d.department_leader) && d.department_leader.length > 0 ? d.department_leader : undefined,
+    }
   }
 
   /** GET /cgi-bin/user/getuserid（按手机号反查；需「通过手机号获取 userid」权限）。 */
@@ -246,7 +253,18 @@ export class WecomClient {
     try {
       const tree = await this.listAllDepts()
       if (tree.length === 0) throw new WecomError(-1, 'department/simplelist 返回 0 个部门（异常）')
-      for (const d of tree) if (!depts.some((x) => x.deptId === d.deptId)) depts.push(d)
+      // simplelist 只给 name_en（中文企业为空），真实名称与负责人须逐部门 department/get（live 实测）。
+      // 个别部门失败不中断：回退 simplelist 的占位名，记入 errors。
+      const detailed = await Promise.all(tree.map(async (d) => {
+        try {
+          const full = await this.getDeptDetail(d.deptId)
+          return { ...d, name: full.name, leaderUserIds: full.leaderUserIds }
+        } catch (e) {
+          errors.push({ deptId: d.deptId, message: errMessage(e) })
+          return d
+        }
+      }))
+      for (const d of detailed) if (!depts.some((x) => x.deptId === d.deptId)) depts.push(d)
     } catch (e) {
       errors.push({ deptId: root, message: errMessage(e) })
     }

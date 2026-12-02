@@ -52,9 +52,12 @@ function makeClient(stub: ReturnType<typeof stubWecom>, opts?: { timeoutMs?: num
   return new WecomClient(corp, { fetchImpl: stub.fetchImpl, ...opts })
 }
 
-const byPath = (table: Record<string, { status?: number; json: unknown }>): Responder => (req) => {
+type TableEntry = { status?: number; json?: unknown; handler?: (req: ParsedReq) => { status: number; json: unknown } }
+const byPath = (table: Record<string, TableEntry>): Responder => (req) => {
   const hit = table[req.path]
-  return hit ? { status: hit.status ?? 200, json: hit.json } : { status: 200, json: { errcode: 0, errmsg: 'ok' } }
+  if (!hit) return { status: 200, json: { errcode: 0, errmsg: 'ok' } }
+  if (hit.handler) return hit.handler(req)
+  return { status: hit.status ?? 200, json: hit.json }
 }
 
 const ok = (extra: Record<string, unknown> = {}) => ({ json: { errcode: 0, errmsg: 'ok', ...extra } })
@@ -217,8 +220,11 @@ describe('通讯录', () => {
   it('getDeptDetail：数据在 department 键，id 为 string 归一 number，根部门 parentid=0 归一 undefined；缺失 → 60003', async () => {
     const stub = stubWecom(byPath({ '/cgi-bin/department/get': ok({ department: { id: '2', name: '一年级', parentid: 1 } }) }))
     expect(await makeClient(stub).getDeptDetail(2)).toEqual({ deptId: 2, name: '一年级', parentDeptId: 1 })
-    const stubRoot = stubWecom(byPath({ '/cgi-bin/department/get': { json: ROOT_DETAIL } }))
+    const stubRoot = stubWecom(byPath({ '/cgi-bin/department/get': { handler: deptDetail } }))
     expect(await makeClient(stubRoot).getDeptDetail(1)).toEqual({ deptId: 1, name: '锦绣小学', parentDeptId: undefined })
+    // live 实测：department/get 返回 department_leader（年级部门即年级组长）
+    const stubLeader = stubWecom(byPath({ '/cgi-bin/department/get': { json: { errcode: 0, errmsg: 'ok', department: { id: '9', name: '一年级', parentid: 22, department_leader: ['13865921241'] } } } }))
+    expect(await makeClient(stubLeader).getDeptDetail(9)).toEqual({ deptId: 9, name: '一年级', parentDeptId: 22, leaderUserIds: ['13865921241'] })
     const stub2 = stubWecom(byPath({ '/cgi-bin/department/get': ok({}) }))
     await expect(makeClient(stub2).getDeptDetail(99)).rejects.toMatchObject({ errcode: 60003 })
   })
@@ -243,6 +249,13 @@ const TREE = {
   department_id: [{ id: 1, name: '锦绣小学' }, { id: 2, name: '一年级组', parentid: 1 }, { id: 3, name: '二年级组', parentid: 1 }],
 }
 const ROOT_DETAIL = { errcode: 0, errmsg: 'ok', department: { id: '1', name: '锦绣小学', parentid: 0 } }
+/** simplelist 只给 name_en，真实名/负责人来自 department/get（按 id 返回） */
+const DEPT_DETAILS = {
+  '1': ROOT_DETAIL,
+  '2': { errcode: 0, errmsg: 'ok', department: { id: '2', name: '一年级组', parentid: 1, department_leader: ['t1'] } },
+  '3': { errcode: 0, errmsg: 'ok', department: { id: '3', name: '二年级组', parentid: 1 } },
+}
+const deptDetail = (req) => ({ status: 200, json: DEPT_DETAILS[req.query.get('id') ?? ''] ?? { errcode: 0, errmsg: 'ok' } })
 const USERS = {
   errcode: 0, errmsg: 'ok',
   userlist: [
@@ -254,7 +267,7 @@ const USERS = {
 
 describe('fetchAllContacts 一口气拉全（根详情 + simplelist 部门 + simplelist 成员）', () => {
   it('department/get(root) + department/simplelist + user/simplelist(department_id=root&fetch_child=1)，去重、不重复部门、部门人数按成员统计、truncated=false', async () => {
-    const stub = stubWecom(byPath({ '/cgi-bin/department/get': { json: ROOT_DETAIL }, '/cgi-bin/department/simplelist': { json: TREE }, '/cgi-bin/user/simplelist': { json: USERS } }))
+    const stub = stubWecom(byPath({ '/cgi-bin/department/get': { handler: deptDetail }, '/cgi-bin/department/simplelist': { json: TREE }, '/cgi-bin/user/simplelist': { json: USERS } }))
     const progress: unknown[] = []
     const snap = await makeClient(stub).fetchAllContacts({ onProgress: (p) => progress.push(p) })
     expect(snap.depts.map((d) => d.deptId)).toEqual([1, 2, 3])
@@ -264,7 +277,15 @@ describe('fetchAllContacts 一口气拉全（根详情 + simplelist 部门 + sim
     expect(snap.truncated).toBe(false)
     expect(progress).toEqual([{ depts: 3, users: 3 }])
     const paths = stub.calls.filter((x) => x.path !== '/cgi-bin/gettoken').map((x) => x.path)
-    expect(paths).toEqual(['/cgi-bin/department/get', '/cgi-bin/department/simplelist', '/cgi-bin/user/simplelist'])
+    // 根详情 + simplelist + 每个部门一次 department/get（补真实名/负责人）+ 成员
+    expect(paths[0]).toBe('/cgi-bin/department/get')
+    expect(paths.filter((x) => x === '/cgi-bin/department/get')).toHaveLength(4)
+    expect(paths).toContain('/cgi-bin/department/simplelist')
+    expect(paths).toContain('/cgi-bin/user/simplelist')
+    // live 实测：simplelist 只有 name_en，真实名称来自 department/get；负责人 department_leader 一并带回
+    expect(snap.depts.find((d) => d.deptId === 2)).toMatchObject({ name: '一年级组', leaderUserIds: ['t1'] })
+    expect(snap.depts.find((d) => d.deptId === 3)).toMatchObject({ name: '二年级组' })
+    expect(snap.depts.find((d) => d.deptId === 3)!.leaderUserIds).toBeUndefined()
     const ul = stub.calls.find((x) => x.path === '/cgi-bin/user/simplelist')!
     expect(ul.query.get('fetch_child')).toBe('1')
     expect(ul.query.get('department_id')).toBe('1')
@@ -272,7 +293,7 @@ describe('fetchAllContacts 一口气拉全（根详情 + simplelist 部门 + sim
 
   it('成员列表失败（60011 无权限）→ 记入 errors 且 truncated=true，部门照常返回', async () => {
     const stub = stubWecom(byPath({
-      '/cgi-bin/department/get': { json: ROOT_DETAIL },
+      '/cgi-bin/department/get': { handler: deptDetail },
       '/cgi-bin/department/simplelist': { json: TREE },
       '/cgi-bin/user/simplelist': { json: { errcode: 60011, errmsg: 'no privilege' } },
     }))
@@ -286,7 +307,7 @@ describe('fetchAllContacts 一口气拉全（根详情 + simplelist 部门 + sim
 
   it('❌ live 实测回归：不存在的部门接口静默返空 → 0 条必须记为失败，不得静默当成成功', async () => {
     const stub = stubWecom(byPath({
-      '/cgi-bin/department/get': { json: ROOT_DETAIL },
+      '/cgi-bin/department/get': { handler: deptDetail },
       '/cgi-bin/department/simplelist': { json: { errcode: 0, errmsg: 'ok' } },
       '/cgi-bin/user/simplelist': { json: { errcode: 0, errmsg: 'ok' } },
     }))
@@ -297,7 +318,7 @@ describe('fetchAllContacts 一口气拉全（根详情 + simplelist 部门 + sim
   })
 
   it('不含 includeFamily 时不触碰 school/* 端点', async () => {
-    const stub = stubWecom(byPath({ '/cgi-bin/department/get': { json: ROOT_DETAIL }, '/cgi-bin/department/simplelist': { json: TREE }, '/cgi-bin/user/simplelist': { json: USERS } }))
+    const stub = stubWecom(byPath({ '/cgi-bin/department/get': { handler: deptDetail }, '/cgi-bin/department/simplelist': { json: TREE }, '/cgi-bin/user/simplelist': { json: USERS } }))
     const snap = await makeClient(stub).fetchAllContacts()
     expect(snap.family).toBeUndefined()
     expect(stub.calls.some((x) => x.path.startsWith('/cgi-bin/school/'))).toBe(false)
@@ -305,7 +326,7 @@ describe('fetchAllContacts 一口气拉全（根详情 + simplelist 部门 + sim
 
   it('家校：school/department/list 报错（无权限）→ 降级 available=false，企业部分不受影响', async () => {
     const stub = stubWecom(byPath({
-      '/cgi-bin/department/get': { json: ROOT_DETAIL },
+      '/cgi-bin/department/get': { handler: deptDetail },
       '/cgi-bin/department/simplelist': { json: TREE },
       '/cgi-bin/user/simplelist': { json: USERS },
       '/cgi-bin/school/department/list': { json: { errcode: 60011, errmsg: 'no privilege' } },
@@ -318,7 +339,7 @@ describe('fetchAllContacts 一口气拉全（根详情 + simplelist 部门 + sim
 
   it('家校：best-effort 解析 departments(partyid) 与学生/家长 userid，next_offset 翻页', async () => {
     const stub = stubWecom(byPath({
-      '/cgi-bin/department/get': { json: ROOT_DETAIL },
+      '/cgi-bin/department/get': { handler: deptDetail },
       '/cgi-bin/department/simplelist': { json: TREE },
       '/cgi-bin/user/simplelist': { json: USERS },
       '/cgi-bin/school/department/list': { json: { errcode: 0, departments: [{ partyid: 10, name: '本部', parent_partyid: 1 }] } },

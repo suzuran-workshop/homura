@@ -193,6 +193,11 @@ export interface PlatformDept {
   parentDeptId?: number
   /** 部门人数（仅 getDeptDetail / fetchAllContacts 尽力填充，listSubDepts 可能无） */
   memberCount?: number
+  /**
+   * 部门负责人（平台 userid）。企微 department/get 返回 department_leader（2026-12-02 live 实测：
+   * 年级部门的负责人即年级组长）；钉钉 v2/department/get 未暴露该字段，故可选。
+   */
+  leaderUserIds?: string[]
 }
 
 export interface AdminUser {
