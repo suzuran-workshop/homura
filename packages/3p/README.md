@@ -1,6 +1,7 @@
 # @homurajs/3p
 
 第三方平台能力分片抽象：capability 声明 + `supports()` 守卫运行时协商。平台只实现部分能力，App 零 if-else 协商。
+现有实现：钉钉（`@homurajs/3p/dingtalk`）、企业微信（`@homurajs/3p/wecom`）。
 
 ```ts
 import { supports } from '@homurajs/3p'
@@ -79,3 +80,37 @@ token 失效只对精确信号集合 `{40014,40015,88,401}` 重试一次——40
 - Live 集成测试 `api.live.test.ts`：凭证走 env（`DINGTALK_LIVE_APP_KEY` 等），缺省 skip。
   桩只能证明「代码符合我以为的契约」，端点是否真实存在只有 live 能证明——
   2026-10-23 正是 live 测出旧实现三个 contacts 端点全部 NotFound。
+
+## 企业微信：`@homurajs/3p/wecom`
+
+```ts
+import { supports } from '@homurajs/3p'
+import { createWecomPlatform } from '@homurajs/3p/wecom'
+
+const wecom = createWecomPlatform({
+  corpId: 'ww...', corpSecret: '...', agentId: '1000002',
+  oauthOrgId: 'jpsy', // 与 oauthBaseUrl 同时配置才声明 oauth（oidc-wecom，../oidc-wecom）
+  oauthBaseUrl: 'https://wecom.auth.example.com',
+})
+wecom.capabilities // ['message','contacts','oauth']
+
+if (supports(wecom, 'message')) {
+  const receipt = await wecom.sendWorkMessage({ agentId: '1000002', userIds: ['zhangsan'], msg: { type: 'text', content: { text: 'hi' } } })
+  // 企微是同步接口：final 已是终态（invalidUserIds 无效收件人），不需要轮询
+  receipt.final?.invalidUserIds
+}
+```
+
+与钉钉实现的关键差异（2026-12-02 真实企业 live 验证，见 `src/wecom/api.live.test.ts`）：
+
+| 维度 | 钉钉 | 企微 |
+|---|---|---|
+| message | asyncsend_v2 异步任务：errcode:0 ≠ 送达，必须轮询 getSendResult | message/send 同步：`final` 即终态；无回执接口 |
+| 消息形状 | text/markdown/link/oa | text/markdown（title 并入首行）/link→**textcard**；不支持 oa |
+| 通讯录 | BFS 部门树 + 游标翻页 | department/simplelist（全部部门）+ user/simplelist?department_id=1&fetch_child=1（全部成员） |
+| 敏感字段 | 默认返回 | 精简版成员无 mobile/email/avatar/部门列表（需开通权限，未实现补全） |
+| 管理员列表 | listadmin | 无开放接口，`listAdmins` 抛 `WecomError(-3)` |
+| 家校通讯录 | edu 接口，需权限，降级 available=false | school/* 接口，需「读取家校通讯录的应用」，降级 available=false |
+| approval / apps | 有 | 无（不声明能力） |
+
+运维前置：服务器出口 IP 必须加入应用的「企业可信IP」，否则 gettoken 返 `60020`。

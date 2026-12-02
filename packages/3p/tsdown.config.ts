@@ -4,6 +4,7 @@ export default defineConfig({
   entry: {
     index: 'src/index.ts',
     dingtalk: 'src/dingtalk/index.ts',
+    wecom: 'src/wecom/index.ts',
   },
   dts: true,
   format: 'esm',

@@ -1,7 +1,7 @@
-# Spec — @homurajs/3p 平台抽象与钉钉实现
+# Spec — @homurajs/3p 平台抽象与钉钉 / 企业微信实现
 
 ## 要构建什么
-- 目标：第三方平台（钉钉/企微/飞书…）能力分片抽象 + 钉钉首个实现
+- 目标：第三方平台（钉钉/企微/飞书…）能力分片抽象 + 钉钉首个实现 + 企微实现（2026-12-02）
 
 ## 能力分片（src/index.ts，契约单一事实源）
 
@@ -82,3 +82,29 @@
 - [x] 审批端点可达（返 403 权限错误而非 NotFound，证明端点与认证都对）
 - [x] sendWorkNotice + getSendResult：真发一条给自己并确认送达（需显式 opt-in AGENT_ID + SELF_USERID）
 - [x] 家校通讯录降级（无 edu 权限时 available=false，企业部分不受影响）
+
+## 企业微信实现（src/wecom/，2026-12-02）
+
+| Capability | 接口 | 企微端点（live 实测） |
+|-----------|------|-------------|
+| oauth | oauth(): OidcPreset | ../oidc-wecom（按租户独立部署；orgId + baseUrl 必填；userinfo.account_type 白名单缺省 staff） |
+| message | sendWorkMessage / getSendResult / getSendProgress | POST /cgi-bin/message/send（同步：errcode:0 即受理，invaliduser 当场返回；本地 taskId 缓存供 getSendResult 兼容） |
+| contacts | getUserDetail / listDeptUsers / listSubDepts / getDeptDetail / getUserByMobile / listAdmins / fetchAllContacts | GET cgi-bin/user/get · user/simplelist（fetch_child=0 直属）· department/simplelist（全量，元素仅 name_en）· department/get（id 为 string，根 parentid=0）· user/getuserid · **无管理员接口（抛 -3）** |
+
+- **认证**：全部接口 `?access_token=` 查询参数；HTTP 200 + errcode 判错；token 失效精确集合 {40014, 42001, 40001}。
+- **⚠ 实测纠偏**（文档路径不等于可用路径）：`department/list` 在本环境 HTTP 404；`department/simplelist` 返回的元素
+  **只有 name_en 没有 name**；`user/list` 必须带数字 department_id（只给 fetch_child → 60003），且用数字 dept id 返回空列表；
+  `user/simplelist?department_id=1&fetch_child=1` 才是「企业全部成员」的正解。任一列表 0 条视为失败，不把静默空当真相。
+- **契约扩展**：`sendWorkMessage` 返回 `SendReceipt { taskId, final? }`（同步平台填 final；钉钉不填，向后兼容）。
+- **家校**：school/department/list（key partyid/parent_partyid）+ school/user/list（user_type 1 学生 2 家长，next_offset 翻页），无权限（48002）降级 available=false。
+- 未验证：有权限环境下的敏感字段补全（mobile/email）、家校成功路径形状、message/send 投递（需 AGENT_ID + SELF_USERID opt-in）。
+
+### 验收（桩，src/wecom/*.test.ts，46 例）
+- [x] 认证 query、errcode 判错、token 失效重试一次、权限错误不重试、网络错误 -1、非 JSON 非 2xx 按状态
+- [x] message/send：touser 竖线拼接、markdown title 并入首行、link→textcard、oa 拒绝、空收件人/空 agentId 拒绝、invaliduser 拆分、final 缓存
+- [x] 通讯录：simplelist 路由（含 name_en 回退、user/list 数字 id 返空的回归）、fetchAllContacts 两次列表 + 0 条失败、家校降级与解析
+- [x] 预设：issuer/端点拼装、account_type 白名单、半配置 fail-fast；平台：能力声明、agentId 兜底
+
+### Live（src/wecom/api.live.test.ts，WECOM_LIVE_* 门控）
+- [x] 2026-12-02 锦绣企业（444 人 / 57 部门）只读全通：capabilities / fetchAllContacts / user/get / department simplelist+get / listDeptUsers / listAdmins(-3) / 家校降级(48002)
+- [ ] message/send 投递（待用户身份 + 可信 IP + 可见范围后 opt-in 跑）

@@ -19,6 +19,12 @@
  *  - 新增 AppsCap.listMicroApps（agentId 发现：asyncsend_v2 必需 agentId，
  *    而它无法从 appKey 反推，需列出企业应用供选择）
  * 现有 getUserDetail/listDeptUsers/listSubDepts 的**签名不变**，仅实现改指向可用端点。
+ *
+ * ── 2026-12-02 契约扩展（向后兼容加法，企微实现随行）──
+ * 企业微信 message/send 是**同步**接口：errcode:0 即受理，无效收件人（invaliduser）当场返回，
+ * 没有可轮询的异步任务。为让调用方区分「同步已知终态」与「须轮询」，sendWorkMessage 返回值
+ * 从 `{ taskId }` 扩为 `SendReceipt { taskId, final? }`：同步平台填 final；钉钉不填，仍走 getSendResult。
+ * 原调用方只解构 taskId，类型与运行时行为均不变。
  */
 
 export type Capability = 'oauth' | 'message' | 'approval' | 'contacts' | 'apps' | 'webhook'
@@ -35,27 +41,50 @@ export interface OidcPreset {
   mapUser: (raw: unknown) => { sub: string; nickname?: string; avatarUrl?: string }
 }
 
+/** 发送回执：taskId 供轮询式调用方；final 为同步平台在发送时即已确定的终态 */
+export interface SendReceipt {
+  /**
+   * 异步任务 id（钉钉 asyncsend_v2）；同步平台（企微）为本地生成、仅供 getSendResult 兼容查询，
+   * 结果以 final 为准。
+   */
+  taskId: string
+  /**
+   * 同步平台（企微 message/send）在发送时即已确定的投递终态。
+   * 缺省（钉钉）表示「只代表已受理」，须轮询 getSendResult 才知道送达与否。
+   */
+  final?: SendResult
+}
+
 /** 推送消息能力 */
 export interface MessageCap {
-  sendWorkMessage(req: WorkMessageRequest): Promise<{ taskId: string }>
+  /**
+   * 发工作通知。返回 SendReceipt：**先看 final**——有则结果已定（企微）；无则只代表「已受理」
+   * （钉钉 asyncsend_v2），必须轮询 getSendResult。
+   */
+  sendWorkMessage(req: WorkMessageRequest): Promise<SendReceipt>
   /**
    * 查工作通知投递终态（实测 POST topapi/message/corpconversation/getsendresult）。
    * ⚠ asyncsend_v2 是异步任务：errcode:0 只代表「已受理」，不代表「已送达」。
    * 必须查本回执才知道哪些 userid 无效/被禁/未读，否则推送失败会被静默记成成功。
+   * 同步平台（企微）无异步任务：返回发送时记下的 final；进程重启后该 id 不可查（抛错）。
    */
   getSendResult(agentId: string, taskId: string): Promise<SendResult>
-  /** 查投递进度（实测 POST topapi/message/corpconversation/getsendprogress） */
+  /** 查投递进度（实测 POST topapi/message/corpconversation/getsendprogress；同步平台恒为 100%/完成） */
   getSendProgress(agentId: string, taskId: string): Promise<SendProgress>
 }
 
 export interface WorkMessageRequest {
-  /** 钉钉 agentId 等 */
+  /** 钉钉 agentId / 企微 agentid 等 */
   agentId: string
   /** 平台用户 id 列表 */
   userIds: string[]
   msg: PlatformMessage
 }
 
+/**
+ * 平台消息形状。`link` 在钉钉为 link 消息、在企微映射为 textcard（标题 + 描述 + 跳转）；
+ * `oa` 为钉钉专属，企微不支持（抛错）。
+ */
 export type PlatformMessage =
   | { type: 'text'; content: { text: string } }
   | { type: 'markdown'; content: { title: string; text: string } }
@@ -133,7 +162,10 @@ export interface ContactsCap {
    * 手机号在钉钉全局唯一，是比姓名更可靠的匹配键；查不到抛 DingtalkError(60121 等)。
    */
   getUserByMobile(mobile: string): Promise<string>
-  /** 企业管理员列表（实测 POST topapi/user/listadmin，sysLevel 1=主管理员 2=子管理员） */
+  /**
+   * 企业管理员列表（实测 POST topapi/user/listadmin，sysLevel 1=主管理员 2=子管理员）。
+   * 企微无对应开放接口，实现抛 WecomError（契约方法保留以维持能力分片完整）。
+   */
   listAdmins(): Promise<AdminUser[]>
   /**
    * 一口气拉完整个企业通讯录（递归部门树 + 游标翻页 + 按 userid 去重）。

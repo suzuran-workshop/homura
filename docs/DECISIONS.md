@@ -460,3 +460,22 @@
 - **后果**：breaking——已部署 App（guga-onduty 等）须升级 homura 依赖、改回调路径与
   IdP redirectUri 配置后重登（旧 session 不受影响，但登录入口路径变了）。
 - **何时重新审视**：出现第三方消费方需要标准发现/JWKS 轮换时，IdP 升级 RS256（ADR-005 已预留）。
+
+## ADR-028：3p 增加企业微信实现，并对齐契约（SendReceipt）
+- **日期**：2026-12-02
+- **状态**：已采纳（真实企业 live 只读验证；消息投递待联调）
+- **背景**：首个企微消费方（guga-onduty-w，部署于锦绣小学）围绕钉钉建了推送/周报/通讯录同步，接入企微时
+  这些能力只能在 App 里重写一遍平台差异（企业微信不签发用户级 token、消息同步语义、通讯录层级不同）。
+  3p 的契约本来就是平台无关的，缺的只是第二个实现。
+- **决策**：
+  - 新增 `@homurajs/3p/wecom`：message（同步 message/send）+ contacts（simplelist 两次请求拉全）+ oauth（`wecomOidc` 预设，
+    配对 ../oidc-wecom；orgId + baseUrl 必填——IdP 按租户独立部署，无可假定的现网域名）。不声明 approval/apps。
+  - 契约加法：`sendWorkMessage` 返回 `SendReceipt { taskId, final? }`。企微同步已知终态 → 填 final；钉钉异步 → 只给 taskId，
+    继续轮询 getSendResult。旧调用方只解构 taskId，类型与运行时兼容。
+  - 两个平台模块互不 import（corp-token 与 client 各自自包含）——改一处不牵连另一处，代价是少量重复。
+- **实测纠偏**（端点以真实 API 为准，不信文档印象）：`department/list` HTTP 404；`department/simplelist` 无 name、只有 name_en；
+  `user/list` 必须带数字 department_id 且用数字 id 实测返空；`user/simplelist?department_id=1&fetch_child=1` 才是全量成员；
+  `department/get` 的 id 是 string、根 parentid=0。任一列表 0 条一律视为失败，不把「不存在的接口静默返空」当成功。
+- **后果**：guga-onduty-w 的平台工厂可在 `PLATFORM=wecom|dingtalk` 间切换，推送逻辑按 `final` 与否分流。
+  敏感字段（mobile/email/avatar）需应用开通权限后经 user/list 补全——本轮未做，消费方需 `getUserDetail` 单查。
+- **何时重新审视**：需要企微审批（OA）集成、或敏感字段补全、或家校通讯录正式启用时。

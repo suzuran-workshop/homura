@@ -40,6 +40,7 @@ homura：Hono+React 全栈 template/SDK monorepo。派生 App 的能力都来自
 | db · `sqlite`                          | ✅       | node:sqlite，单机缺省                                                                                                                            |
 | db · `pg` 直连                         | ✅       | 自建 pgsql / 自托管 supabase（Supavisor 直连，`./pg` 子路径动态注册 driver）                                                                     |
 | auth（登录链）                         | ✅       | 多凭证身份模型（ADR-022）：TextPassword（1:1）+ WebAuthn（1:N）+ OAuth2 identity links（1:N）。OAuth2 路径 `/auth/oauth2/*`。PasswordProvider 用 Node 内置 scrypt（零依赖，ADR-023）。WebAuthn 走 `@simplewebauthn/server` optional peer + `./webauthn` 子路径。Identity Resolver JIT 默认开启。session sub = local user ID（Breaking） |
+| 3p · 企业微信（消息/通讯录/oidc-wecom 预设） | ✅       | 2026-12-02 真实企业 live 只读全通（444 人/57 部门）：`@homurajs/3p/wecom`。企业级 token + 同步 message/send（`SendReceipt.final` 即终态）+ simplelist 通讯录 + `wecomOidc` 预设（与 ../oidc-wecom 配对）。无 approval/apps/管理员列表（后者抛 -3）；敏感字段（mobile/email）需开通权限，未补全。⚠ 端点以 live 实测为准：`department/list` 不存在、simplelist 只有 `name_en`、`user/list` 必须带数字 department_id（ADR-028） |
 | license（到期 / 停服 / 功能范围）      | ✅       | standalone 八阶段生命周期实测通过（真 genuine 进程）。前置：genuine 必须 https 公网可达                                                           |
 | 3p（钉钉消息/审批/通讯录/应用发现）    | ✅       | 2026-10-23 真实凭证 live 集成验证（api.live.test.ts）：gettoken/工作通知 asyncsend_v2+回执/通讯录 v2（user·department 增删查）/microApp 发现/手机号反查全部打通。⚠ 修订前旧实现的 contacts 三端点全部 InvalidAction.NotFound、message 因只传 x-acs 头（topapi 须 `?access_token=` 查询参数）发不出——桩测试按 URL 子串匹配给了假绿灯，故新增 live 测试兜底。审批端点存在但需 Workflow.* 权限；家校通讯录需 qyapi_addresslist_edu_read，无权限时降级不抛错 |
 | storage · `local`                      | ✅       | 默认 `./data/files`，图床/打卡照片等场景                                                                                                         |
@@ -55,7 +56,7 @@ homura：Hono+React 全栈 template/SDK monorepo。派生 App 的能力都来自
 - `packages/db` — Drizzle 双 driver 工厂（sqlite 内置、pg 走 `./pg` 子路径注册）、双方言配方与 parity、迁移双轨、supabase Supavisor 直连（**仅自托管**）
 - `packages/storage` — 三后端对象存储（local/s3/supabase）+ /files 代理路由（`./proxy` 子路径）
 - `packages/auth` — 多凭证身份：OAuth2 客户端 + TextPassword（scrypt）+ WebAuthn（optional peer）+ 自管 session（`./hono`、`./tables`、`./webauthn` 子路径）；Identity Resolver 桥接 IdP → local user。见 ADR-022/023
-- `packages/3p` — 第三方平台能力分片抽象 + 钉钉实现（`./dingtalk` 子路径）
+- `packages/3p` — 第三方平台能力分片抽象 + 钉钉实现（`./dingtalk`）+ 企业微信实现（`./wecom`）
 - `packages/license` — 激活心跳客户端（Ed25519 验签 + 本地到期判定）+ 四档处置守卫 + `requireFeature` 功能范围闸门（`./contract` 契约、`./hono` 守卫）
 - `packages/app-kit` — createApp 渐进式装配 + RuntimeAdapter（`./serve`）
 - `templates/hono-react` — 全栈模板（活文档：每能力都有使用示范）

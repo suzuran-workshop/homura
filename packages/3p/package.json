@@ -1,8 +1,8 @@
 {
   "name": "@homurajs/3p",
-  "version": "26.10.28",
+  "version": "26.12.02",
   "type": "module",
-  "description": "homura 第三方平台能力抽象：能力分片接口（capability 声明 + supports 守卫协商），钉钉为第一个实现",
+  "description": "homura 第三方平台能力抽象：能力分片接口（capability 声明 + supports 守卫协商），钉钉与企业微信实现",
   "engines": {
     "node": ">=22.5"
   },
@@ -11,7 +11,8 @@
   ],
   "exports": {
     ".": "./src/index.ts",
-    "./dingtalk": "./src/dingtalk/index.ts"
+    "./dingtalk": "./src/dingtalk/index.ts",
+    "./wecom": "./src/wecom/index.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -24,6 +25,10 @@
       "./dingtalk": {
         "types": "./dist/dingtalk.d.ts",
         "import": "./dist/dingtalk.js"
+      },
+      "./wecom": {
+        "types": "./dist/wecom.d.ts",
+        "import": "./dist/wecom.js"
       }
     }
   },
