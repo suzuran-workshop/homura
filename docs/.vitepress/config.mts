@@ -22,6 +22,8 @@ export default defineConfig({
           items: [
             { text: 'schema 双方言配方', link: '/specs/module-schema' },
             { text: 'OIDC 客户端', link: '/specs/module-oidc' },
+            { text: '密码认证', link: '/specs/module-password' },
+            { text: 'WebAuthn / FIDO2', link: '/specs/module-webauthn' },
             { text: 'session 自管', link: '/specs/module-session' },
             { text: '3p 平台能力分片', link: '/specs/module-3p' },
             { text: 'license 激活心跳', link: '/specs/module-license' },

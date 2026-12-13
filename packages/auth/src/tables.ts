@@ -157,6 +157,7 @@ const pgWebauthnCredentials = pgTable(
     transports: pgCol.text('transports'),
     displayName: pgCol.text('display_name'),
     createdAt: pgCol.epochMs('created_at').notNull(),
+    lastUsedAt: pgCol.epochMs('last_used_at'),
   },
   (t) => [index('webauthn_creds_user_idx').on(t.userId)],
 )
@@ -173,6 +174,7 @@ const sqliteWebauthnCredentials = sqliteTable(
     transports: sqliteCol.text('transports'),
     displayName: sqliteCol.text('display_name'),
     createdAt: sqliteCol.epochMs('created_at').notNull(),
+    lastUsedAt: sqliteCol.epochMs('last_used_at'),
   },
   (t) => [sqliteIndex('webauthn_creds_user_idx').on(t.userId)],
 )

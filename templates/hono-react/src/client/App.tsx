@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api } from './api'
+import { startAuthentication, startRegistration } from '@simplewebauthn/browser'
+import { api, type WebauthnCredentialInfo } from './api'
 import { LicenseBanner, type LicenseState } from './LicenseBanner'
 import type { Todo } from '../shared/types'
 
@@ -19,6 +20,10 @@ export default function App() {
   const [pwUser, setPwUser] = useState('')
   const [pwPass, setPwPass] = useState('')
   const [pwMsg, setPwMsg] = useState('')
+  // Passkey：登录 + 多密钥管理（演示 @homurajs/auth/webauthn）
+  const [passkeyMsg, setPasskeyMsg] = useState('')
+  const [credentials, setCredentials] = useState<WebauthnCredentialInfo[]>([])
+  const [keyName, setKeyName] = useState('')
 
   const refresh = useCallback(async () => {
     const [{ user }, { todos: list }] = await Promise.all([api.me(), api.listTodos()])
@@ -95,6 +100,77 @@ export default function App() {
     }
   }
 
+  // ── Passkey：无用户名登录 + 多密钥管理 ─────────────
+  const loadCredentials = useCallback(async () => {
+    if (!me) {
+      setCredentials([])
+      return
+    }
+    try {
+      const { credentials: list } = await api.listWebauthnCredentials()
+      setCredentials(list)
+    } catch (e) {
+      setPasskeyMsg(e instanceof Error ? e.message : String(e))
+    }
+  }, [me])
+
+  useEffect(() => {
+    void loadCredentials()
+  }, [loadCredentials])
+
+  const passkeyLogin = async () => {
+    setPasskeyMsg('')
+    try {
+      const options = await api.webauthnAuthOptions()
+      const { challengeKey, ...optionsJSON } = options
+      // @simplewebauthn/browser v11 需要 { optionsJSON } 包装
+      const response = await startAuthentication({
+        optionsJSON: optionsJSON as unknown as Parameters<typeof startAuthentication>[0]['optionsJSON'],
+      })
+      await api.webauthnAuthVerify(response, challengeKey)
+      await refresh()
+    } catch (e) {
+      setPasskeyMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const registerPasskey = async () => {
+    setPasskeyMsg('')
+    try {
+      const options = await api.webauthnRegisterOptions()
+      const { challengeKey, ...optionsJSON } = options
+      const response = await startRegistration({
+        optionsJSON: optionsJSON as unknown as Parameters<typeof startRegistration>[0]['optionsJSON'],
+      })
+      await api.webauthnRegisterVerify(response, keyName.trim() || undefined, challengeKey)
+      setKeyName('')
+      await loadCredentials()
+    } catch (e) {
+      setPasskeyMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const renamePasskey = async (id: string, current: string | null) => {
+    const name = window.prompt('新的密钥名称', current ?? '')
+    if (!name?.trim()) return
+    try {
+      await api.renameWebauthnCredential(id, name.trim())
+      await loadCredentials()
+    } catch (e) {
+      setPasskeyMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  const deletePasskey = async (id: string) => {
+    if (!window.confirm('删除这把安全密钥？')) return
+    try {
+      await api.deleteWebauthnCredential(id)
+      await loadCredentials()
+    } catch (e) {
+      setPasskeyMsg(e instanceof Error ? e.message : String(e))
+    }
+  }
+
   return (
     <main style={{ maxWidth: 640, margin: '0 auto', padding: 24, fontFamily: 'system-ui' }}>
       <h1>homura 模板</h1>
@@ -107,17 +183,53 @@ export default function App() {
       {/* ── 认证（层级 2）── */}
       <section>
         {me ? (
-          <p>
-            {me.avatarUrl && <img src={me.avatarUrl} alt="" width={24} style={{ verticalAlign: 'middle' }} />}{' '}
-            已登录：{me.nickname ?? me.sub}{' '}
-            <button onClick={() => void api.logout().then(refresh)}>退出</button>
-          </p>
+          <div>
+            <p>
+              {me.avatarUrl && <img src={me.avatarUrl} alt="" width={24} style={{ verticalAlign: 'middle' }} />}{' '}
+              已登录：{me.nickname ?? me.sub}{' '}
+              <button onClick={() => void api.logout().then(refresh)}>退出</button>
+            </p>
+
+            {/* Passkey 多密钥管理（活文档）：同一用户可注册多把 FIDO2/Passkey */}
+            <div style={{ borderTop: '1px solid #ddd', paddingTop: 8, marginTop: 8, fontSize: 13 }}>
+              <strong>安全密钥（Passkey）</strong>
+              <ul style={{ paddingLeft: 18 }}>
+                {credentials.map((cred) => (
+                  <li key={cred.id} style={{ marginBottom: 4 }}>
+                    {cred.displayName ?? cred.id.slice(0, 12)}
+                    <span style={{ color: '#888', marginLeft: 6 }}>
+                      {cred.deviceType}
+                      {cred.backedUp ? ' · 已备份' : ''}
+                      {cred.lastUsedAt ? ` · 最近使用 ${new Date(cred.lastUsedAt).toLocaleString()}` : ' · 未使用'}
+                    </span>
+                    <button style={{ marginLeft: 6 }} onClick={() => void renamePasskey(cred.id, cred.displayName)}>
+                      改名
+                    </button>
+                    <button style={{ marginLeft: 4 }} onClick={() => void deletePasskey(cred.id)}>
+                      删除
+                    </button>
+                  </li>
+                ))}
+                {credentials.length === 0 && <li style={{ color: '#999' }}>（尚未绑定）</li>}
+              </ul>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                <input
+                  value={keyName}
+                  onChange={(e) => setKeyName(e.target.value)}
+                  placeholder="密钥名称（可选）"
+                  style={{ padding: 6, width: 140 }}
+                />
+                <button onClick={() => void registerPasskey()}>添加安全密钥</button>
+              </div>
+              {passkeyMsg && <p style={{ color: '#c00' }}>{passkeyMsg}</p>}
+            </div>
+          </div>
         ) : (
           <div>
             <p>
               未登录 <a href="/auth/oidc/authorize">钉钉登录</a>（匿名可操作公共 todos）
             </p>
-            {/* 密码登录/注册：演示 TextPassword 能力（AUTH_PASSWORD_ENABLED，缺省开）。
+            {/* 密码登录/注册：演示 TextPassword 能力（AUTH_PASSWORD_ENABLED，opt-in）。
                 SDK 不渲染页面，故表单由 App 自绘，调 /auth/password/* JSON 路由。 */}
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 13 }}>
               <input
@@ -137,6 +249,11 @@ export default function App() {
               <button onClick={() => void passwordAuth('login')}>密码登录</button>
               <button onClick={() => void passwordAuth('register')}>注册</button>
               {pwMsg && <span style={{ color: '#c00' }}>{pwMsg}</span>}
+            </div>
+            {/* Passkey 无用户名登录：discoverable credential，不需要先输用户名 */}
+            <div style={{ marginTop: 8, fontSize: 13 }}>
+              <button onClick={() => void passkeyLogin()}>使用通行密钥登录</button>
+              {passkeyMsg && <span style={{ color: '#c00', marginLeft: 8 }}>{passkeyMsg}</span>}
             </div>
           </div>
         )}

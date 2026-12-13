@@ -52,10 +52,13 @@ export { createDrizzlePasswordStore } from './password/drizzle-store.js'
 // ── WebAuthn ─────────────────────────────────────────
 export type { WebauthnCredentialStore } from './webauthn/credential-store.js'
 export { createDrizzleWebauthnCredentialStore } from './webauthn/credential-drizzle-store.js'
-export { WebAuthProvider } from './webauthn/provider.js'
+export { WebAuthProvider, WebAuthnError } from './webauthn/provider.js'
 export type {
   WebAuthProviderConfig,
+  WebAuthnPolicy,
+  WebAuthnErrorCode,
   RegistrationOptions,
+  RegistrationOptionsResult,
   AuthenticationOptions,
   RegistrationResponse,
   AuthenticationResponse,

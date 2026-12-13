@@ -4,10 +4,13 @@
  * @simplewebauthn/server 是 optional peer dep，不用 WebAuthn 的 App 不需要安装。
  * 动态 import 在 provider.ts 内部处理。
  */
-export { WebAuthProvider } from './provider.js'
+export { WebAuthProvider, WebAuthnError } from './provider.js'
 export type {
   WebAuthProviderConfig,
+  WebAuthnPolicy,
+  WebAuthnErrorCode,
   RegistrationOptions,
+  RegistrationOptionsResult,
   AuthenticationOptions,
   RegistrationResponse,
   AuthenticationResponse,

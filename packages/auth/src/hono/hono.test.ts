@@ -46,7 +46,11 @@ const stubFetch = vi.fn(async (url: string | URL | Request) => {
   return new Response('', { status: 404 })
 }) as unknown as typeof fetch
 
-async function buildApp(opts?: { accessTtl?: number; now?: () => Date }) {
+async function buildApp(opts?: {
+  accessTtl?: number
+  now?: () => Date
+  secure?: import('./middleware.js').CookieSecure
+}) {
   const db = createSqliteDb({ dialect: 'sqlite', path: ':memory:' })
   await db.run(sql.raw(
     `CREATE TABLE refresh_tokens (
@@ -104,7 +108,7 @@ async function buildApp(opts?: { accessTtl?: number; now?: () => Date }) {
   })
 
   const app = new Hono()
-  app.use('*', sessionMiddleware(sessions))
+  app.use('*', sessionMiddleware(sessions, { secure: opts?.secure }))
   app.route('/', createAuthRoutes({
     sessions,
     oidc: { client, identityResolver, provider: 'test-idp' },
@@ -274,5 +278,48 @@ describe('sessionMiddleware 透明 rotate', () => {
     await expect(res.json()).resolves.toMatchObject({ nickname: '张三' })
     jar.absorb(res)
     expect(jar.get('homura_at')).toBeTruthy()
+  })
+
+  it('secure 支持函数：HTTPS 请求 rotate 出的 cookie 带 Secure，HTTP 不带', async () => {
+    let ms = 1_700_000_000_000
+    const c = await buildApp({
+      accessTtl: 10,
+      now: () => new Date(ms),
+      secure: (ctx) => ctx.req.header('x-forwarded-proto') === 'https',
+    })
+    const jar = new CookieJar()
+    const login = await c.app.request('/auth/oidc/authorize?returnTo=/home')
+    const state = new URL(login.headers.get('location')!).searchParams.get('state')!
+    jar.absorb(await c.app.request(`/auth/oidc/callback?code=abc&state=${state}`))
+
+    ms += 20_000
+    const httpRes = await c.app.request('/api/me', { headers: { cookie: jar.header() } })
+    expect(httpRes.status).toBe(200)
+    expect(httpRes.headers.getSetCookie().some((v) => /;\s*Secure/i.test(v))).toBe(false)
+    jar.absorb(httpRes) // 吸收 rotate 出的新 refresh token
+
+    ms += 20_000
+    const httpsRes = await c.app.request('/api/me', {
+      headers: { cookie: jar.header(), 'x-forwarded-proto': 'https' },
+    })
+    expect(httpsRes.status).toBe(200)
+    expect(httpsRes.headers.getSetCookie().some((v) => /;\s*Secure/i.test(v))).toBe(true)
+  })
+
+  it('并发请求同一个 refresh token 只 rotate 一次（单飞）', async () => {
+    let ms = 1_700_000_000_000
+    const c = await buildApp({ accessTtl: 10, now: () => new Date(ms) })
+    const jar = new CookieJar()
+    const login = await c.app.request('/auth/oidc/authorize?returnTo=/home')
+    const state = new URL(login.headers.get('location')!).searchParams.get('state')!
+    jar.absorb(await c.app.request(`/auth/oidc/callback?code=abc&state=${state}`))
+
+    ms += 20_000 // access 过期，两个请求同时带旧 refresh token
+    const [a, b] = await Promise.all([
+      c.app.request('/api/me', { headers: { cookie: jar.header() } }),
+      c.app.request('/api/me', { headers: { cookie: jar.header() } }),
+    ])
+    expect(a.status).toBe(200)
+    expect(b.status).toBe(200)
   })
 })

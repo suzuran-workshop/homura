@@ -137,6 +137,19 @@ describe('PasswordProvider.changePassword', () => {
   })
 })
 
+describe('PasswordProvider.setPassword', () => {
+  it('无记录时创建、有记录时覆盖，均不需旧密码', async () => {
+    const user = await userStore.create({ username: 'frank' })
+    await provider.setPassword(user.id, 'initial-pass-1')
+    expect((await passwordStore.findByUserId(user.id))?.passwordHash).toMatch(/^\$scrypt\$/)
+    expect((await provider.verify('frank', 'initial-pass-1'))?.id).toBe(user.id)
+
+    await provider.setPassword(user.id, 'replaced-pass-2')
+    expect(await provider.verify('frank', 'initial-pass-1')).toBeNull()
+    expect((await provider.verify('frank', 'replaced-pass-2'))?.id).toBe(user.id)
+  })
+})
+
 describe('PasswordProvider.deletePassword', () => {
   it('删除后密码登录不可用', async () => {
     const user = await provider.register({ username: 'frank', password: 'password123' })

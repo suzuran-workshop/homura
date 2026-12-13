@@ -479,3 +479,50 @@
 - **后果**：guga-onduty-w 的平台工厂可在 `PLATFORM=wecom|dingtalk` 间切换，推送逻辑按 `final` 与否分流。
   敏感字段（mobile/email/avatar）需应用开通权限后经 user/list 补全——本轮未做，消费方需 `getUserDetail` 单查。
 - **何时重新审视**：需要企微审批（OA）集成、或敏感字段补全、或家校通讯录正式启用时。
+
+## ADR-029：FIDO2 多密钥、无用户名登录与 challenge 绑定
+- **日期**：2026-12-13
+- **状态**：已采纳（真实 ceremony 单测 + 路由集成测试通过）
+- **背景**：`@homurajs/auth/webauthn` 已有注册/登录骨架与 1:N 表，但 ceremony 策略硬编码、
+  注册 challenge 固定 `${userId}:register`（多标签页互相覆盖）、认证 challengeKey 由客户端
+  持有且无 CSRF 绑定、没有 rename/lastUsedAt、也没有把“多把 FIDO2 密钥 + passkey 无用户名登录”
+  跑成真实闭环。momoi 换装 homura auth 后需要这些能力。
+- **决策**：
+  1. `WebAuthnPolicy` 暴露 attestationType / userVerification / residentKey /
+     authenticatorAttachment / timeout；默认值保持旧行为；无用户名登录要求 App 显式
+     `residentKey: 'required'`。验签时 `requireUserVerification` 与 policy 对齐
+     （simplewebauthn 缺省 true，不能让它把 `'preferred'` 当强制 UV）。
+  2. 注册 challenge 改为随机 `reg:${random}` 并随 options 返回 `challengeKey`，同时写旧
+     `${userId}:register` 兼容；认证 challenge 改为随机 `auth:`/`anon:` key，已知用户写旧
+     `${userId}:auth` 兼容。多标签页不再互相覆盖。
+  3. challenge 与稳定的 HttpOnly `homura_wa_bind` cookie 绑定（30d）：challenge 记录存
+     `{ challenge, binding }`，verify 必须带回同一 binding。跨站 POST 因 SameSite=Lax 不带
+     cookie → 登录 CSRF 被挡住；多 tab 共享 binding、各自 challenge 不冲突。
+  4. 已知用户流程新增 `expectedUserId` 校验：断言凭证必须属于该用户，堵住“为 A 申请 options、
+     却用 B 的 discoverable credential 断言”的绕过。
+  5. 凭证管理新增 rename、lastUsedAt（认证成功写入 counter + 时间）、最后一把凭证删除钩子；
+     typed `WebAuthnError` 供路由映射。
+  6. 所有 POST route 校验 Origin；失败 403。
+- **后果**：`webauthn_credentials` 增加可空 `last_used_at`（epoch ms），模板需重新生成双方言迁移；
+  路由默认 `challengeBinding: 'cookie'`，非浏览器客户端需显式设 `'none'`；认证 options 返回的
+  challengeKey 契约不变（新增随机 key 前缀）。真实 ceremony 由 `test-authenticator.ts`
+  （Node crypto + 最小 CBOR）覆盖，不依赖浏览器/硬件。
+- **何时重新审视**：需要 attestation 验证（企业设备合规）、多 RP、或跨实例共享 challenge 存储时。
+
+## ADR-030：OidcClient 支持 JWKS/非对称 id_token 与非标准 IdP 兼容开关
+- **日期**：2026-12-13
+- **状态**：已采纳
+- **背景**：ADR-027 把 id_token HS256（密钥=clientSecret）定为信任锚，但 momoi 等消费方需要接
+  任意标准 OIDC provider（RS256/ES256 + discovery jwks_uri），并存在少量非标 provider
+  （无 id_token、无 userinfo、client_secret_basic）。若客户端只认 HS256，换装 homura 会回退能力。
+- **决策**：
+  1. `OidcClientConfig` 增加 `signingAlgs`（默认 ['HS256']）、`jwksUri`、`jwksResolver`（测试注入）；
+     对称算法用 clientSecret，非对称算法用 JWKS，算法白名单显式传给 `jwtVerify` 防降级。
+  2. 增加默认严格的兼容开关：`requireIdToken`（true）、`requireUserinfo`（true）、
+     `tokenEndpointAuthMethod`（'post' | 'basic'）。非标 provider 由 App 显式放宽。
+  3. `OidcEndpoints` 契约文件不改；无 userinfo 端点时允许空字符串，由 `requireUserinfo:false` 放行，
+     client 内部跳过 fetch 并回退 id_token claims。
+- **后果**：默认行为与 ADR-027 完全一致（HS256 + userinfo + sub 交叉核对）；momoi 显式传
+  discovery 的 signingAlgs/jwksUri 与宽松开关以保留现有 provider。RS256/本地 JWKS、
+  userinfo 回退、client_secret_basic 均有单测。
+- **何时重新审视**：需要 IdP 主动 JWKS 轮换、DPoP/mTLS、或标准 OIDC 之外的协议扩展时。
