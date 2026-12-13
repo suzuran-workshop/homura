@@ -161,6 +161,18 @@ export class PasswordProvider {
     await this.passwordStore.updateHash(userId, newHash)
   }
 
+  /**
+   * 直接设置密码（不校验旧密码）。
+   * 用于：旧凭据（如 PIN）透明迁移、管理员重置、注册后写入初始密码。
+   * ⚠ 调用方负责授权与密码强度校验。
+   */
+  async setPassword(userId: string, password: string): Promise<void> {
+    const passwordHash = hashPassword(password)
+    const record = await this.passwordStore.findByUserId(userId)
+    if (record) await this.passwordStore.updateHash(userId, passwordHash)
+    else await this.passwordStore.create({ userId, passwordHash })
+  }
+
   /** 删除密码记录（用户将无法用密码登录） */
   async deletePassword(userId: string): Promise<void> {
     await this.passwordStore.delete(userId)

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { SignJWT } from 'jose'
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose'
 import { createMemoryTtlKv } from '@homurajs/core'
 import { OidcClient, OidcError } from './client.js'
 import type { OidcClientConfig } from './client.js'
@@ -300,5 +300,128 @@ describe('OidcClient.callback — 完整 OIDC code flow', () => {
     })
     const url = await client.authorizeUrl()
     expect(new URL(url).searchParams.get('prompt')).toBe('consent')
+  })
+})
+
+describe('OidcClient — 非标准 IdP 兼容开关', () => {
+  it('requireIdToken:false：无 id_token 时用 userinfo 解析身份', async () => {
+    const kv = createMemoryTtlKv()
+    const stub = stubIdp({ idToken: null })
+    const client = new OidcClient({
+      ...makeConfig(kv, stub.fetchImpl),
+      requireIdToken: false,
+    })
+    const url = await client.authorizeUrl()
+    const state = new URL(url).searchParams.get('state')!
+    const result = await client.callback({ code: 'c', state })
+    expect(result.user.sub).toBe('user-1')
+    // 合成 claims 仍保持返回形状
+    expect(result.claims.sub).toBe('user-1')
+  })
+
+  it('requireUserinfo:false：缺 userinfo 端点时回退 id_token claims', async () => {
+    const kv = createMemoryTtlKv()
+    const stub = stubIdp()
+    const client = new OidcClient({
+      ...makeConfig(kv, stub.fetchImpl),
+      endpoints: { ...ENDPOINTS, userinfoUrl: '' },
+      requireUserinfo: false,
+    })
+    const url = await client.authorizeUrl()
+    const state = new URL(url).searchParams.get('state')!
+    const result = await client.callback({ code: 'c', state })
+    expect(result.user.sub).toBe('user-1')
+    expect(stub.calls.some((c) => c.url.includes('/userinfo'))).toBe(false)
+  })
+
+  it('requireUserinfo:true + 无 userinfo 端点 → userinfo_failed', async () => {
+    const kv = createMemoryTtlKv()
+    const client = new OidcClient({
+      ...makeConfig(kv, stubIdp().fetchImpl),
+      endpoints: { ...ENDPOINTS, userinfoUrl: '' },
+    })
+    const url = await client.authorizeUrl()
+    const state = new URL(url).searchParams.get('state')!
+    const err = await client.callback({ code: 'c', state }).catch((e) => e)
+    expect((err as OidcError).code).toBe('userinfo_failed')
+  })
+
+  it('client_secret_basic：凭据走 Authorization，body 不再重复', async () => {
+    const kv = createMemoryTtlKv()
+    const stub = stubIdp()
+    const client = new OidcClient({
+      ...makeConfig(kv, stub.fetchImpl),
+      tokenEndpointAuthMethod: 'basic',
+    })
+    const url = await client.authorizeUrl()
+    const state = new URL(url).searchParams.get('state')!
+    await client.callback({ code: 'c', state })
+    const tokenCall = stub.calls.find((c) => c.url.includes('/token'))!
+    const expected = Buffer.from(`cid:${CLIENT_SECRET}`).toString('base64')
+    expect(tokenCall.headers['authorization']).toBe(`Basic ${expected}`)
+    const form = new URLSearchParams(tokenCall.body)
+    expect(form.get('client_secret')).toBeNull()
+    expect(form.get('client_id')).toBeNull()
+  })
+})
+
+describe('OidcClient — 非对称 id_token（JWKS）', () => {
+  async function signRs256(sub = 'user-1'): Promise<{ idToken: string; jwks: { keys: unknown[] } }> {
+    const { privateKey, publicKey } = await generateKeyPair('RS256')
+    const jwk = await exportJWK(publicKey)
+    const kid = 'test-key-1'
+    const now = Math.floor(Date.now() / 1000)
+    const idToken = await new SignJWT({ name: '张三' })
+      .setProtectedHeader({ alg: 'RS256', kid, typ: 'JWT' })
+      .setIssuer(ISSUER)
+      .setSubject(sub)
+      .setAudience('cid')
+      .setIssuedAt(now)
+      .setExpirationTime(now + 3600)
+      .sign(privateKey)
+    return { idToken, jwks: { keys: [{ ...jwk, kid, alg: 'RS256', use: 'sig' }] } }
+  }
+
+  it('RS256 + jwksUri + 注入的 local JWKS → 验签成功', async () => {
+    const kv = createMemoryTtlKv()
+    const { idToken, jwks } = await signRs256()
+    const stub = stubIdp({ idToken })
+    const client = new OidcClient({
+      ...makeConfig(kv, stub.fetchImpl),
+      signingAlgs: ['RS256'],
+      jwksUri: 'https://idp.example/jwks.json',
+      jwksResolver: () => createLocalJWKSet(jwks as never),
+    })
+    const url = await client.authorizeUrl()
+    const state = new URL(url).searchParams.get('state')!
+    const result = await client.callback({ code: 'c', state })
+    expect(result.user.sub).toBe('user-1')
+  })
+
+  it('非对称算法缺 jwksUri → 构造即失败', () => {
+    expect(
+      () =>
+        new OidcClient({
+          ...makeConfig(createMemoryTtlKv(), stubIdp().fetchImpl),
+          signingAlgs: ['RS256'],
+        }),
+    ).toThrow(/jwksUri/)
+  })
+
+  it('RS256 token 用错误密钥签名 → id_token_invalid', async () => {
+    const kv = createMemoryTtlKv()
+    const { idToken } = await signRs256()
+    const { jwks } = await signRs256('other')
+    const stub = stubIdp({ idToken })
+    const client = new OidcClient({
+      ...makeConfig(kv, stub.fetchImpl),
+      signingAlgs: ['RS256'],
+      jwksUri: 'https://idp.example/jwks.json',
+      jwksResolver: () => createLocalJWKSet(jwks as never),
+    })
+    const url = await client.authorizeUrl()
+    const state = new URL(url).searchParams.get('state')!
+    const err = await client.callback({ code: 'c', state }).catch((e) => e)
+    expect((err as OidcError).code).toBe('id_token_invalid')
   })
 })

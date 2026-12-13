@@ -1,4 +1,5 @@
-import { jwtVerify } from 'jose'
+import { jwtVerify, createRemoteJWKSet } from 'jose'
+import type { JWTVerifyGetKey } from 'jose'
 import { randomToken } from '@homurajs/core'
 import type { TtlKv } from '@homurajs/core'
 import type { AuthUser, OidcEndpoints, OidcTokenResponse } from '../types.js'
@@ -25,10 +26,31 @@ export interface OidcClientConfig {
   stateTtlMs?: number
   /** id_token 验签时钟容忍秒数（默认 60） */
   leewaySec?: number
+
+  // ── id_token 验签（ADR-030）────────────────────────
+  /**
+   * id_token 签名算法白名单。默认 ['HS256']（对称，密钥 = clientSecret）。
+   * 出现非对称算法（RS256/ES256…）时必须同时提供 jwksUri。
+   */
+  signingAlgs?: string[]
+  /** 非对称算法的 JWKS 地址（通常来自 discovery 的 jwks_uri） */
+  jwksUri?: string
+  /** 测试注入口：把 jwksUri 换成自定义 key resolver（默认 createRemoteJWKSet） */
+  jwksResolver?: (url: URL) => JWTVerifyGetKey
+
+  // ── 非标准 IdP 兼容开关（默认严格，momoi 等 App 可显式放宽）──
+  /** 是否强制 token 响应包含 id_token（默认 true）。false 时允许仅靠 userinfo 解析身份 */
+  requireIdToken?: boolean
+  /** 是否强制拉取 userinfo（默认 true）。false 且无 userinfo 端点时回退 id_token claims */
+  requireUserinfo?: boolean
+  /** token 端点客户端认证方式（默认 client_secret_post） */
+  tokenEndpointAuthMethod?: 'post' | 'basic'
 }
 
 const DEFAULT_STATE_TTL = 5 * 60_000
 const DEFAULT_LEEWAY_SEC = 60
+const DEFAULT_SIGNING_ALGS = ['HS256']
+const SYMMETRIC_ALGS = new Set(['HS256', 'HS384', 'HS512'])
 
 /**
  * OIDC 协议错误（区别于网络/上游错误，App 可按类型渲染友好页）。
@@ -67,11 +89,25 @@ export class OidcClient {
   private fetchImpl: typeof fetch
   private stateTtl: number
   private leewaySec: number
+  private signingAlgs: string[]
+  private requireIdToken: boolean
+  private requireUserinfo: boolean
+  private jwksKey: JWTVerifyGetKey | undefined
 
   constructor(private config: OidcClientConfig) {
     this.fetchImpl = config.fetchImpl ?? fetch
     this.stateTtl = config.stateTtlMs ?? DEFAULT_STATE_TTL
     this.leewaySec = config.leewaySec ?? DEFAULT_LEEWAY_SEC
+    this.signingAlgs = config.signingAlgs?.length ? config.signingAlgs : DEFAULT_SIGNING_ALGS
+    this.requireIdToken = config.requireIdToken ?? true
+    this.requireUserinfo = config.requireUserinfo ?? true
+    // 仅非对称算法需要 JWKS；对称算法始终用 clientSecret 作为 key。
+    if (!this.signingAlgs.some((a) => SYMMETRIC_ALGS.has(a))) {
+      if (!config.jwksUri) {
+        throw new Error('非对称 id_token 验签需要 jwksUri（通常来自 discovery 的 jwks_uri）')
+      }
+      this.jwksKey = (config.jwksResolver ?? createRemoteJWKSet)(new URL(config.jwksUri))
+    }
   }
 
   /** 生成 authorize URL（state 入 kv），returnTo 编码进 state 关联存储 */
@@ -95,6 +131,9 @@ export class OidcClient {
    * 回调：state 一次性消费校验 → code 换 token → id_token 验签
    *   → userinfo → sub 交叉核对 → mapUser
    * 返回 { user, returnTo, claims }，claims 为验签后的 id_token payload。
+   *
+   * 非标准 IdP 兼容：`requireIdToken:false` 时允许无 id_token，仅靠 userinfo；
+   * `requireUserinfo:false` 且无 userinfo 端点时回退 id_token claims。
    */
   async callback(params: {
     code: string
@@ -111,23 +150,50 @@ export class OidcClient {
     }
 
     const token = await this.exchangeToken(params.code)
-    if (!token.id_token) {
+    let verifiedClaims: OidcClaims | undefined
+    if (typeof token.id_token === 'string' && token.id_token.length > 0) {
+      verifiedClaims = await this.verifyIdToken(token.id_token)
+    } else if (this.requireIdToken) {
       throw new OidcError('missing_id_token', 'token 响应缺少 id_token（IdP 非 OIDC？）')
     }
-    const claims = await this.verifyIdToken(token.id_token)
 
-    const raw = await this.fetchUserinfo(token.access_token)
-    let user: AuthUser
-    try {
-      user = this.config.mapUser(raw)
-    } catch (e) {
-      throw new OidcError('map_failed', `mapUser 失败: ${(e as Error).message}`)
+    const userinfoUrl = this.config.endpoints.userinfoUrl
+    if (this.requireUserinfo && userinfoUrl.length === 0) {
+      throw new OidcError('userinfo_failed', '缺少 userinfo 端点（如需只靠 id_token 请显式 requireUserinfo: false）')
     }
-    if (user.sub !== claims.sub) {
+    const shouldFetchUserinfo = userinfoUrl.length > 0 && (this.requireUserinfo || !verifiedClaims)
+    let user: AuthUser
+    if (shouldFetchUserinfo) {
+      const raw = await this.fetchUserinfo(token.access_token)
+      try {
+        user = this.config.mapUser(raw)
+      } catch (e) {
+        throw new OidcError('map_failed', `mapUser 失败: ${(e as Error).message}`)
+      }
+    } else if (verifiedClaims) {
+      // 无 userinfo 或显式允许跳过：直接用验签后的 id_token claims
+      try {
+        user = this.config.mapUser(verifiedClaims)
+      } catch (e) {
+        throw new OidcError('map_failed', `mapUser 失败: ${(e as Error).message}`)
+      }
+    } else {
+      throw new OidcError('userinfo_failed', '既无 id_token 也无 userinfo，无法解析身份')
+    }
+
+    if (verifiedClaims && user.sub !== verifiedClaims.sub) {
       throw new OidcError(
         'sub_mismatch',
-        `userinfo.sub=${user.sub} 与 id_token.sub=${claims.sub} 不一致（身份绑定失败，拒绝登录）`,
+        `userinfo.sub=${user.sub} 与 id_token.sub=${verifiedClaims.sub} 不一致（身份绑定失败，拒绝登录）`,
       )
+    }
+    // 无 id_token 的兼容路径：合成最小 claims，保持返回类型稳定。
+    const claims: OidcClaims = verifiedClaims ?? {
+      iss: this.config.issuer,
+      sub: user.sub,
+      aud: this.config.clientId,
+      exp: 0,
+      iat: 0,
     }
     return { user, returnTo, claims }
   }
@@ -137,13 +203,20 @@ export class OidcClient {
     const body = new URLSearchParams({
       grant_type: 'authorization_code',
       code,
-      client_id: this.config.clientId,
-      client_secret: this.config.clientSecret,
       redirect_uri: this.config.redirectUri,
     })
+    const headers: Record<string, string> = { 'content-type': 'application/x-www-form-urlencoded' }
+    if (this.config.tokenEndpointAuthMethod === 'basic') {
+      // client_secret_basic：凭据走 Authorization，body 不再重复 client_id/secret
+      const basic = Buffer.from(`${this.config.clientId}:${this.config.clientSecret}`).toString('base64')
+      headers.authorization = `Basic ${basic}`
+    } else {
+      body.set('client_id', this.config.clientId)
+      body.set('client_secret', this.config.clientSecret)
+    }
     const res = await this.fetchImpl(this.config.endpoints.tokenUrl, {
       method: 'POST',
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      headers,
       body: body.toString(),
     })
     if (!res.ok) {
@@ -152,13 +225,21 @@ export class OidcClient {
     return (await res.json()) as OidcTokenResponse
   }
 
-  /** 内部：id_token 验签（HS256，密钥=clientSecret）+ iss/aud/exp 校验 */
+  /** 内部：id_token 验签（对称 → clientSecret；非对称 → JWKS）+ iss/aud/exp 校验 */
   protected async verifyIdToken(idToken: string): Promise<OidcClaims> {
+    const symmetric = this.signingAlgs.some((a) => SYMMETRIC_ALGS.has(a))
+    const key: Uint8Array | JWTVerifyGetKey = symmetric
+      ? new TextEncoder().encode(this.config.clientSecret)
+      : this.jwksKey!
+    // 对称 key 只能验对称算法；混用场景取对称子集（与 momoi 旧实现一致）。
+    const algorithms = symmetric
+      ? this.signingAlgs.filter((a) => SYMMETRIC_ALGS.has(a))
+      : this.signingAlgs
     try {
-      const { payload } = await jwtVerify(idToken, new TextEncoder().encode(this.config.clientSecret), {
+      const { payload } = await jwtVerify(idToken, key, {
         issuer: this.config.issuer,
         audience: this.config.clientId,
-        algorithms: ['HS256'],
+        algorithms,
         clockTolerance: this.leewaySec,
       })
       if (typeof payload.sub !== 'string' || payload.sub.length === 0) {
@@ -168,7 +249,7 @@ export class OidcClient {
     } catch (e) {
       throw new OidcError(
         'id_token_invalid',
-        `id_token 验签失败: ${(e as Error).message}（检查 issuer/clientSecret 配置与 IdP 签名算法）`,
+        `id_token 验签失败: ${(e as Error).message}（检查 issuer/clientSecret/JWKS 配置与 IdP 签名算法）`,
       )
     }
   }

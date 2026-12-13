@@ -68,7 +68,21 @@ app.route('/', createAuthRoutes({
 }))
 ```
 
-客户端在 callback 内强制：token 响应的 `id_token`（HS256）验签（iss/aud/exp）→ userinfo 的 sub 与 id_token 的 sub 交叉核对 → 才交给 resolver。协议失败统一 `OidcError`（code 封闭枚举），hono 路由映射 401 `{ error: 'oidc_failed', code }`。
+客户端在 callback 内强制：token 响应的 `id_token` 验签（iss/aud/exp）→ userinfo 的 sub 与 id_token 的 sub 交叉核对 → 才交给 resolver。协议失败统一 `OidcError`（code 封闭枚举），hono 路由映射 401 `{ error: 'oidc_failed', code }`。
+
+id_token 签名算法默认 HS256（密钥 = clientSecret）。接标准 OIDC（RS256/ES256）时传 discovery 的算法与 JWKS：
+
+```ts
+const client = new OidcClient({
+  // ...
+  signingAlgs: discovery.id_token_signing_alg_values_supported, // 如 ['RS256']
+  jwksUri: discovery.jwks_uri!,
+  // 非标准 IdP 兼容（默认严格）：
+  // requireIdToken: false,      // 允许无 id_token、仅靠 userinfo
+  // requireUserinfo: false,     // 无 userinfo 时回退 id_token claims
+  // tokenEndpointAuthMethod: 'basic',
+})
+```
 
 ### 目录白名单 JIT（Directory Provisioning）
 
@@ -128,18 +142,42 @@ import { WebAuthProvider, createDrizzleWebauthnCredentialStore } from '@homurajs
 import { createWebAuthnRoutes } from '@homurajs/auth/webauthn'
 
 const webauthn = new WebAuthProvider({
+  rpId: 'app.example.com',
   rpName: 'My App',
-  rpID: 'app.example.com',
   origin: 'https://app.example.com',
   userStore,
   credentialStore: createDrizzleWebauthnCredentialStore(db),
   challengeKv: createMemoryTtlKv(),
+  // 无用户名（passkey）登录需要 discoverable credential
+  policy: { residentKey: 'required', userVerification: 'preferred' },
 })
 
-app.route('/', createWebAuthnRoutes({ webauthn, sessions }))
+app.route(
+  '/',
+  createWebAuthnRoutes({
+    webauthn,
+    sessions,
+    secure: true,
+    // 默认已是 'cookie'；显式写出便于理解：challenge 绑定稳定的 HttpOnly cookie
+    challengeBinding: 'cookie',
+    // 删除最后一把密钥前，App 可检查是否还有密码/OIDC
+    allowDeleteLastCredential: async (userId) => Boolean(await passwordStore.findByUserId(userId)),
+  }),
+)
 ```
 
-`@simplewebauthn/server` 是 optional peer dep，不用 WebAuthn 的 App 无需安装。
+路由（JSON，SDK 不渲染页面）：
+
+- `POST /auth/webauthn/register/options` / `register/verify`（需登录）
+- `POST /auth/webauthn/auth/options` / `auth/verify`（匿名；无用户名登录）
+- `GET /auth/webauthn/credentials`、`POST /auth/webauthn/credentials/rename`、
+  `POST /auth/webauthn/credentials/delete`
+
+注册 options 与认证 options 都会返回 `challengeKey`，verify 时原样回传。认证 options 还会
+下发稳定的 `homura_wa_bind` cookie，verify 要求带回（防登录 CSRF）。
+
+`@simplewebauthn/server` 是 optional peer dep，不用 WebAuthn 的 App 无需安装；
+`@simplewebauthn/browser` 由 App 前端自行安装。
 
 ## 子路径导出
 

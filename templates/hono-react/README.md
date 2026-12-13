@@ -14,12 +14,24 @@ homura 全栈模板：Hono + React + Vite，**AI 开发的起点与活文档**�
 | ---- | -------------------------------------------- | ---------------------------------------------------------- | ------------------- |
 | 0    | 无                                           | 纯 routes + 健康检查 + 静态 SPA                            | app.ts              |
 | 1    | `DIALECT=sqlite\|pg`（缺省 sqlite）          | db + schema + 迁移                                         | db.ts / schema/     |
-| 2    | `OAUTH_DINGTALK_ORG_ID`                      | 钉钉登录（oidc-dingtalk）+ session                         | app.ts buildAuth    |
+| 2    | `OAUTH_DINGTALK_ORG_ID` / `AUTH_PASSWORD_ENABLED` / `AUTH_WEBAUTHN_ENABLED` | 钉钉 OIDC / 密码 / Passkey（FIDO2）+ session | app.ts buildAuth    |
 | 3    | `DINGTALK_APP_KEY`+`_SECRET`                 | 平台消息/审批/通讯录（3p 能力协商）                        | routes/platform.ts  |
 | 4    | `STORAGE_BACKEND=local\|s3\|supabase`        | 图床/文件                                                  | routes/files.ts     |
 | 5    | `GENUINE_SERVER`（+ `GENUINE_PUBLIC_KEY`）   | 激活心跳 + Ed25519 验签 + 到期/停服四档处置 + 功能范围闸门 | app.ts buildLicense |
 
-### 授权（层级 5）要点
+### 认证（层级 2）要点
+
+- OIDC：`OAUTH_DINGTALK_ORG_ID` + client 配置，回调地址 `/auth/oidc/callback`。
+- 密码：`AUTH_PASSWORD_ENABLED=true`；自助注册用 `AUTH_PASSWORD_ALLOW_SELF_REGISTER` 控制。
+- Passkey / FIDO2：`AUTH_WEBAUTHN_ENABLED=true` 且配齐 `AUTH_WEBAUTHN_RP_ID` 与
+  `AUTH_WEBAUTHN_ORIGIN`（多个 origin 逗号分隔）。模板注册时请求 `residentKey: 'required'`，
+  因此支持无用户名登录；同一用户可绑定多把密钥。
+- 客户端 UI 在 `src/client/App.tsx`：未登录区有「使用通行密钥登录」，已登录区有「安全密钥」
+  列表/添加/改名/删除。前端需安装 `@simplewebauthn/browser`（模板已列）。
+- 所有登录方式最终都签发 homura 双 cookie（`homura_at`/`homura_rt`）；session 的 `sub`
+  是本地 user id。SDK 只提供 JSON 路由，登录页由 App 自绘。
+
+
 
 配了 `GENUINE_SERVER` 即启用，但**还必须配 `GENUINE_PUBLIC_KEY`**（中心 Ed25519 公钥 PEM），
 否则不验签——中心响应可被中间人改成 `active`（App 会 warn，且 features 一律拒绝）。

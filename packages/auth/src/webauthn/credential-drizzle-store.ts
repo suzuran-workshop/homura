@@ -34,6 +34,7 @@ interface CredRow {
   transports: string | null
   display_name: string | null
   created_at: number | string
+  last_used_at: number | string | null
 }
 
 function toRecord(row: CredRow): WebauthnCredentialRecord {
@@ -47,8 +48,13 @@ function toRecord(row: CredRow): WebauthnCredentialRecord {
     transports: row.transports,
     displayName: row.display_name,
     createdAt: Number(row.created_at),
+    lastUsedAt: row.last_used_at === null ? null : Number(row.last_used_at),
   }
 }
+
+const SELECT_COLS = sql.raw(
+  'id, user_id, public_key, counter, device_type, backed_up, transports, display_name, created_at, last_used_at',
+)
 
 export function createDrizzleWebauthnCredentialStore(
   db: DrizzleDb,
@@ -60,8 +66,7 @@ export function createDrizzleWebauthnCredentialStore(
     async findById(id) {
       const rows = await query<CredRow>(
         db,
-        sql`SELECT id, user_id, public_key, counter, device_type, backed_up, transports, display_name, created_at
-FROM webauthn_credentials WHERE id = ${id}`,
+        sql`SELECT ${SELECT_COLS} FROM webauthn_credentials WHERE id = ${id}`,
       )
       return rows[0] ? toRecord(rows[0]) : null
     },
@@ -69,8 +74,7 @@ FROM webauthn_credentials WHERE id = ${id}`,
     async findByUserId(userId) {
       const rows = await query<CredRow>(
         db,
-        sql`SELECT id, user_id, public_key, counter, device_type, backed_up, transports, display_name, created_at
-FROM webauthn_credentials WHERE user_id = ${userId}`,
+        sql`SELECT ${SELECT_COLS} FROM webauthn_credentials WHERE user_id = ${userId}`,
       )
       return rows.map(toRecord)
     },
@@ -79,8 +83,8 @@ FROM webauthn_credentials WHERE user_id = ${userId}`,
       const ts = now()
       await exec(
         db,
-        sql`INSERT INTO webauthn_credentials (id, user_id, public_key, counter, device_type, backed_up, transports, display_name, created_at)
-VALUES (${input.id}, ${input.userId}, ${input.publicKey}, ${input.counter}, ${input.deviceType}, ${input.backedUp}, ${input.transports ?? null}, ${input.displayName ?? null}, ${ts})`,
+        sql`INSERT INTO webauthn_credentials (id, user_id, public_key, counter, device_type, backed_up, transports, display_name, created_at, last_used_at)
+VALUES (${input.id}, ${input.userId}, ${input.publicKey}, ${input.counter}, ${input.deviceType}, ${input.backedUp}, ${input.transports ?? null}, ${input.displayName ?? null}, ${ts}, NULL)`,
       )
       return {
         id: input.id,
@@ -92,11 +96,26 @@ VALUES (${input.id}, ${input.userId}, ${input.publicKey}, ${input.counter}, ${in
         transports: input.transports ?? null,
         displayName: input.displayName ?? null,
         createdAt: ts,
+        lastUsedAt: null,
       }
     },
 
-    async updateCounter(id, counter) {
-      await exec(db, sql`UPDATE webauthn_credentials SET counter = ${counter} WHERE id = ${id}`)
+    async updateCounter(id, counter, lastUsedAt) {
+      if (lastUsedAt === undefined) {
+        await exec(db, sql`UPDATE webauthn_credentials SET counter = ${counter} WHERE id = ${id}`)
+      } else {
+        await exec(
+          db,
+          sql`UPDATE webauthn_credentials SET counter = ${counter}, last_used_at = ${lastUsedAt} WHERE id = ${id}`,
+        )
+      }
+    },
+
+    async updateDisplayName(id, displayName) {
+      await exec(
+        db,
+        sql`UPDATE webauthn_credentials SET display_name = ${displayName} WHERE id = ${id}`,
+      )
     },
 
     async delete(id) {

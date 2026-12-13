@@ -230,8 +230,9 @@ async function buildAuth(
 
   // Password provider（如果启用）：通过 PasswordStore 接口操作，不直接依赖数据库实例
   const passwordEnabled = config.get('authPasswordEnabled')
-  const password = passwordEnabled
-    ? new PasswordProvider({ userStore, passwordStore: createDrizzlePasswordStore(db) })
+  const passwordStore = passwordEnabled ? createDrizzlePasswordStore(db) : undefined
+  const password = passwordStore
+    ? new PasswordProvider({ userStore, passwordStore })
     : undefined
 
   // OIDC client（如果配置了钉钉 IdP）
@@ -284,8 +285,21 @@ async function buildAuth(
         credentialStore: createDrizzleWebauthnCredentialStore(db),
         userStore,
         challengeKv: stateKv,
+        // passkey 无用户名登录要求 discoverable credential；旧凭证仍可用。
+        policy: { residentKey: 'required', userVerification: 'preferred', attestationType: 'none' },
       })
-      webauthnRoutes = createWebAuthnRoutes({ webauthn, sessions, secure: secureCookies })
+      webauthnRoutes = createWebAuthnRoutes({
+        webauthn,
+        sessions,
+        secure: secureCookies,
+        // 防登录 CSRF：challenge 绑定稳定的 HttpOnly cookie。
+        challengeBinding: 'cookie',
+        // 删除最后一个 passkey 前确认还有密码或 OIDC 登录方式。
+        allowDeleteLastCredential: async (userId) => {
+          if (passwordStore && (await passwordStore.findByUserId(userId))) return true
+          return (await linkStore.findByUserId(userId)).length > 0
+        },
+      })
     }
   }
 

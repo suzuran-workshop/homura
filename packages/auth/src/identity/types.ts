@@ -45,6 +45,8 @@ export interface WebauthnCredentialRecord {
   transports: string | null
   displayName: string | null
   createdAt: number
+  /** 最近一次认证成功时间（epoch ms）；未使用过为 null */
+  lastUsedAt: number | null
 }
 
 /**

@@ -21,6 +21,8 @@
     "@homurajs/db": "workspace:*",
     "@homurajs/license": "workspace:*",
     "@homurajs/storage": "workspace:*",
+    "@simplewebauthn/browser": "^11.0.0",
+    "@simplewebauthn/server": "^11.0.0",
     "drizzle-orm": "1.0.0-rc.4",
     "hono": "^4.10.0",
     "react": "^19.0.0",

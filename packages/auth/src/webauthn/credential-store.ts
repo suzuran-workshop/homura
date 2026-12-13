@@ -3,7 +3,7 @@
  * Drizzle 双方言（pg/sqlite）实现共享此接口。
  *
  * WebAuthnCredentialRecord 字段与 tables.ts 的 webauthn_credentials 对齐：
- *   id(credentialId) / user_id / public_key / counter / device_type / backed_up / transports / display_name / created_at
+ *   id(credentialId) / user_id / public_key / counter / device_type / backed_up / transports / display_name / created_at / last_used_at
  */
 import type { WebauthnCredentialRecord } from '../identity/types.js'
 
@@ -23,8 +23,10 @@ export interface WebauthnCredentialStore {
     transports?: string | null
     displayName?: string | null
   }): Promise<WebauthnCredentialRecord>
-  /** 更新 counter（验证成功后调用） */
-  updateCounter(id: string, counter: number): Promise<void>
+  /** 更新 counter + lastUsedAt（验证成功后调用）；第三参数可选，兼容旧实现 */
+  updateCounter(id: string, counter: number, lastUsedAt?: number): Promise<void>
+  /** 更新显示名（可选：自定义 store 不实现时 rename 抛 unsupported） */
+  updateDisplayName?(id: string, displayName: string | null): Promise<void>
   /** 删除凭证 */
   delete(id: string): Promise<void>
 }

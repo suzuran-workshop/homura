@@ -1,6 +1,6 @@
 {
   "name": "@homurajs/auth",
-  "version": "26.12.02",
+  "version": "26.12.13",
   "type": "module",
   "description": "homura 认证：标准 OIDC (Authorization Code Flow) 客户端（id_token 验签 + sub 交叉核对）+ 自管 session（HS256 短 JWT + opaque refresh rotate）",
   "engines": {
@@ -58,6 +58,7 @@
     "hono": { "optional": true }
   },
   "devDependencies": {
+    "@simplewebauthn/server": "^11.0.0",
     "tsdown": "^0.23.1"
   }
 }
